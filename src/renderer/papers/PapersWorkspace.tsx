@@ -6,20 +6,21 @@ import {
   CalendarDays,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Code2,
   Database,
   FileOutput,
   FolderPlus,
   FolderOpen,
   Grid2X2,
+  ImagePlus,
   KeyRound,
   Layers3,
   List,
   ListOrdered,
   LoaderCircle,
   Eye,
-  MoreHorizontal,
-  Pencil,
   Search,
   ShieldCheck,
   Sparkles,
@@ -29,6 +30,7 @@ import {
 } from 'lucide-react';
 import {
   Fragment,
+  type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useEffect,
@@ -47,6 +49,7 @@ import type {
   PaperSelectionItem,
 } from '../../shared/latex-types';
 import {
+  dominantPartIa1P4Topic,
   questionDatabaseTopicPresets,
   syllabusTopicLookup,
   type PartIAPaperCode,
@@ -70,14 +73,68 @@ export type PapersSection = 'syllabus' | 'library' | 'practice' | 'database' | '
 export type PapersLibrarySection = Exclude<PapersSection, 'syllabus' | 'worksheets'>;
 
 type FilterOption = { value: string; label: string };
+type PapersFilterMemory = {
+  viewMode: ViewMode;
+  coursePaper: string;
+  databasePapers: PartIAPaperCode[];
+  year: string;
+  topic: string;
+  query: string;
+};
+type PapersWorkspaceMemory = Partial<Record<PapersLibrarySection, PapersFilterMemory>>;
 
 const partIaPaperCodes: PartIAPaperCode[] = ['1P1', '1P2', '1P3', '1P4'];
+const papersWorkspaceMemoryKey = 'workbench.papers.filters.v1';
 const editableQuestionTopics: Record<PartIAPaperCode, string[]> = {
   '1P1': ['Mechanics', 'Mechanical Vibrations', 'Thermodynamics', 'Fluid mechanics'],
   '1P2': ['Structures', 'Materials'],
   '1P3': ['Circuits', 'Electronics', 'Electromagnetism'],
-  '1P4': ['Mathematics', 'Computing'],
+  '1P4': questionDatabaseTopicPresets
+    .filter((preset) => preset.paper === '1P4')
+    .map((preset) => preset.label),
 };
+
+function readPapersWorkspaceMemory(): PapersWorkspaceMemory {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(papersWorkspaceMemoryKey) ?? '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as PapersWorkspaceMemory : {};
+  } catch {
+    return {};
+  }
+}
+
+function readPapersFilterMemory(section: PapersLibrarySection): PapersFilterMemory {
+  const saved = readPapersWorkspaceMemory()[section];
+  const savedPaperCodes = Array.isArray(saved?.databasePapers)
+    ? saved.databasePapers.filter((value): value is PartIAPaperCode => partIaPaperCodes.includes(value as PartIAPaperCode))
+    : [];
+  const savedCoursePaper = saved?.coursePaper;
+  const coursePaper = savedCoursePaper === 'all' || partIaPaperCodes.includes(savedCoursePaper as PartIAPaperCode)
+    ? savedCoursePaper ?? 'all'
+    : 'all';
+  const savedYear = saved?.year;
+  const year = savedYear === 'all' || /^\d{4}$/.test(savedYear ?? '') ? savedYear ?? 'all' : 'all';
+
+  return {
+    viewMode: saved?.viewMode === 'list' ? 'list' : 'preview',
+    coursePaper,
+    databasePapers: [...new Set(savedPaperCodes.length ? savedPaperCodes : partIaPaperCodes)],
+    year,
+    topic: typeof saved?.topic === 'string' && saved.topic ? saved.topic : 'all',
+    query: typeof saved?.query === 'string' ? saved.query.slice(0, 500) : '',
+  };
+}
+
+function writePapersFilterMemory(section: PapersLibrarySection, filters: PapersFilterMemory) {
+  try {
+    window.localStorage.setItem(papersWorkspaceMemoryKey, JSON.stringify({
+      ...readPapersWorkspaceMemory(),
+      [section]: filters,
+    } satisfies PapersWorkspaceMemory));
+  } catch {
+    // Filters remain usable for this session if local storage is unavailable.
+  }
+}
 
 type BrandedSelectProps = {
   label: string;
@@ -282,6 +339,14 @@ function cleanQuestionExcerpt(value: string) {
     .trim();
 }
 
+function withoutFigureMarker(value: string, assetId: string) {
+  return value
+    .split(`[[FIGURE:${assetId}]]`)
+    .join('')
+    .replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n')
+    .trim();
+}
+
 function questionNumber(question: IndexedPaperQuestion) {
   return Number(question.label.match(/\d+/)?.[0] ?? question.order);
 }
@@ -318,6 +383,14 @@ function questionMatchesTopicPreset(question: IndexedPaperQuestion, preset: Ques
 
   const presetLabel = preset.label.trim().toLowerCase();
 
+  // 1P4 navigation represents the single dominant syllabus section. A later
+  // assessed concept outranks prerequisite techniques such as vectors, while
+  // an explicit user edit remains authoritative.
+  if (preset.paper === '1P4') {
+    const dominantTopic = dominantPartIa1P4Topic(question.text, question.syllabusCodes, question.topics);
+    return dominantTopic?.toLowerCase() === presetLabel;
+  }
+
   // Treat the indexed 1P1 core topic as authoritative so a noisy detailed
   // syllabus code cannot leak a question into an unrelated top-level filter.
   if (preset.paper === '1P1') {
@@ -328,6 +401,12 @@ function questionMatchesTopicPreset(question: IndexedPaperQuestion, preset: Ques
   const acceptedCodes = new Set([...preset.topicIds, ...preset.topicCodes]);
   if (question.syllabusCodes.some((code) => acceptedCodes.has(code))) return true;
   return question.topics.some((topic) => topic.trim().toLowerCase() === presetLabel);
+}
+
+function displayedQuestionTopics(question: IndexedPaperQuestion) {
+  if (question.coursePaper !== '1P4') return question.topics;
+  const dominantTopic = dominantPartIa1P4Topic(question.text, question.syllabusCodes, question.topics);
+  return dominantTopic ? [dominantTopic] : question.topics;
 }
 
 function renderPreviewInline(value: string) {
@@ -404,6 +483,7 @@ export function PapersWorkspace({
   onOpenStudio: () => void;
 }) {
   const latex = useLatexWorkspace();
+  const initialFilters = useRef(readPapersFilterMemory(section)).current;
   const [catalog, setCatalog] = useState<PaperCatalog | null>(null);
   const [questions, setQuestions] = useState<IndexedPaperQuestion[]>([]);
   const [questionsLoaded, setQuestionsLoaded] = useState(false);
@@ -413,12 +493,12 @@ export function PapersWorkspace({
   const [apiSettingsError, setApiSettingsError] = useState<string | null>(null);
   const [savingApiKey, setSavingApiKey] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<ViewMode>('preview');
-  const [coursePaper, setCoursePaper] = useState('all');
-  const [databasePapers, setDatabasePapers] = useState<PartIAPaperCode[]>(partIaPaperCodes);
-  const [year, setYear] = useState('all');
-  const [topic, setTopic] = useState('all');
-  const [query, setQuery] = useState('');
+  const [viewMode, setViewMode] = useState<ViewMode>(initialFilters.viewMode);
+  const [coursePaper, setCoursePaper] = useState(initialFilters.coursePaper);
+  const [databasePapers, setDatabasePapers] = useState<PartIAPaperCode[]>(initialFilters.databasePapers);
+  const [year, setYear] = useState(initialFilters.year);
+  const [topic, setTopic] = useState(initialFilters.topic);
+  const [query, setQuery] = useState(initialFilters.query);
   const [selection, setSelection] = useState<PaperSelectionItem[]>([]);
   const [busy, setBusy] = useState<'export' | null>(null);
   const [progress, setProgress] = useState('');
@@ -437,7 +517,10 @@ export function PapersWorkspace({
   const [sourceDraft, setSourceDraft] = useState('');
   const [sourceEditorError, setSourceEditorError] = useState<string | null>(null);
   const [savingQuestionSource, setSavingQuestionSource] = useState(false);
-  const [questionMenuId, setQuestionMenuId] = useState<string | null>(null);
+  const [uploadingQuestionAssetId, setUploadingQuestionAssetId] = useState<string | null>(null);
+  const [deletingQuestionAssetId, setDeletingQuestionAssetId] = useState<string | null>(null);
+  const [draggedQuestionAssetId, setDraggedQuestionAssetId] = useState<string | null>(null);
+  const [questionAssetError, setQuestionAssetError] = useState<string | null>(null);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [exportTarget, setExportTarget] = useState<'current' | 'new'>('new');
   const [exportOptions, setExportOptions] = useState<PaperExportOptions>({
@@ -481,14 +564,19 @@ export function PapersWorkspace({
   }, []);
 
   useEffect(() => {
-    setQuery('');
-    setTopic('all');
-    if (section === 'practice') {
-      setYear('all');
-    } else {
-      void refreshQuestions();
-    }
+    if (section !== 'practice') void refreshQuestions();
   }, [section]);
+
+  useEffect(() => {
+    writePapersFilterMemory(section, {
+      viewMode,
+      coursePaper,
+      databasePapers,
+      year,
+      topic,
+      query,
+    });
+  }, [coursePaper, databasePapers, query, section, topic, viewMode, year]);
 
   useEffect(() => {
     if (!progress || busy) return;
@@ -539,6 +627,33 @@ export function PapersWorkspace({
     });
   }, [databasePapers, query, questions, topic]);
 
+  const previewQuestionIndex = previewQuestion
+    ? visibleQuestions.findIndex((question) => question.id === previewQuestion.id)
+    : -1;
+  const previousPreviewQuestion = previewQuestionIndex > 0 ? visibleQuestions[previewQuestionIndex - 1] : null;
+  const nextPreviewQuestion = previewQuestionIndex >= 0 && previewQuestionIndex < visibleQuestions.length - 1
+    ? visibleQuestions[previewQuestionIndex + 1]
+    : null;
+
+  useEffect(() => {
+    if (!previewQuestion || topicEditorQuestion || sourceEditorQuestion) return;
+    const navigatePreview = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.matches('input, textarea, select, [contenteditable="true"]')) return;
+      const currentIndex = visibleQuestions.findIndex((question) => question.id === previewQuestion.id);
+      if (event.key === 'ArrowLeft' && currentIndex > 0) {
+        event.preventDefault();
+        setPreviewQuestion(visibleQuestions[currentIndex - 1]);
+      } else if (event.key === 'ArrowRight' && currentIndex >= 0 && currentIndex < visibleQuestions.length - 1) {
+        event.preventDefault();
+        setPreviewQuestion(visibleQuestions[currentIndex + 1]);
+      }
+    };
+    window.addEventListener('keydown', navigatePreview);
+    return () => window.removeEventListener('keydown', navigatePreview);
+  }, [previewQuestion, sourceEditorQuestion, topicEditorQuestion, visibleQuestions]);
+
   useEffect(() => {
     if (section === 'database' && topic !== 'all' && !databaseTopicOptions.some((preset) => preset.id === topic)) {
       setTopic('all');
@@ -573,7 +688,7 @@ export function PapersWorkspace({
       return paper ? [{ item, title: paper.title, detail: paper.topics.join(' · ') }] : [];
     }
     const question = questions.find((candidate) => candidate.id === item.id);
-    return question ? [{ item, title: `${question.label} · ${question.paperTitle}`, detail: question.topics.join(' · ') }] : [];
+    return question ? [{ item, title: `${question.label} · ${question.paperTitle}`, detail: displayedQuestionTopics(question).join(' · ') }] : [];
   });
 
   const isSelected = (item: PaperSelectionItem) => selection.some((candidate) => selectionKey(candidate) === selectionKey(item));
@@ -586,6 +701,16 @@ export function PapersWorkspace({
 
   const togglePaper = (paperId: string) => toggleSelection({ kind: 'paper', id: paperId });
   const toggleQuestion = (questionId: string) => toggleSelection({ kind: 'question', id: questionId });
+  const allVisibleQuestionsSelected = visibleQuestions.length > 0
+    && visibleQuestions.every((question) => isSelected({ kind: 'question', id: question.id }));
+  const toggleAllVisibleQuestions = () => {
+    const visibleQuestionIds = new Set(visibleQuestions.map((question) => question.id));
+    setSelection((current) => {
+      const retained = current.filter((item) => item.kind !== 'question' || !visibleQuestionIds.has(item.id));
+      if (allVisibleQuestionsSelected) return retained;
+      return [...retained, ...visibleQuestions.map((question) => ({ kind: 'question' as const, id: question.id }))];
+    });
+  };
 
   const openPracticePaperPreview = async (paper: AcademicPaper) => {
     setPreviewPaper(paper);
@@ -603,29 +728,80 @@ export function PapersWorkspace({
 
   const openTopicEditor = (question: IndexedPaperQuestion) => {
     const options = editableQuestionTopics[question.coursePaper];
-    const currentTopic = options.find((option) => question.topics.some((topicName) => topicName.toLowerCase() === option.toLowerCase()));
+    const displayedTopics = displayedQuestionTopics(question);
+    const currentTopic = options.find((option) => (
+      [...question.topics, ...displayedTopics]
+        .some((topicName) => topicName.toLowerCase() === option.toLowerCase())
+    ));
     setTopicEditorQuestion(question);
     setTopicDraft(currentTopic ?? options[0]);
     setTopicEditorError(null);
-    setQuestionMenuId(null);
   };
 
   const openSourceEditor = (question: IndexedPaperQuestion) => {
     setSourceEditorQuestion(question);
     setSourceDraft(question.text);
     setSourceEditorError(null);
-    setQuestionMenuId(null);
+    setQuestionAssetError(null);
   };
 
-  useEffect(() => {
-    if (!questionMenuId) return;
-    const closeMenu = (event: globalThis.MouseEvent) => {
-      const target = event.target as Element | null;
-      if (!target?.closest(`[data-question-menu="${CSS.escape(questionMenuId)}"]`)) setQuestionMenuId(null);
-    };
-    window.addEventListener('mousedown', closeMenu);
-    return () => window.removeEventListener('mousedown', closeMenu);
-  }, [questionMenuId]);
+  const uploadQuestionAsset = async (file: File, assetId: string | null) => {
+    if (!sourceEditorQuestion || uploadingQuestionAssetId || deletingQuestionAssetId) return;
+    const uploadKey = assetId ?? 'new';
+    setUploadingQuestionAssetId(uploadKey);
+    setQuestionAssetError(null);
+    try {
+      const existingAssetIds = new Set(sourceEditorQuestion.assets.map((asset) => asset.id));
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const updatedQuestion = await window.workbench.papers.updateQuestionAsset(sourceEditorQuestion.id, assetId, bytes, file.name);
+      if (!assetId) {
+        const addedAsset = updatedQuestion.assets.find((asset) => !existingAssetIds.has(asset.id));
+        if (addedAsset) {
+          const marker = `[[FIGURE:${addedAsset.id}]]`;
+          setSourceDraft((current) => current.includes(marker) ? current : `${current.trimEnd()}\n\n${marker}`);
+        }
+      }
+      setQuestions((current) => current.map((question) => question.id === updatedQuestion.id ? updatedQuestion : question));
+      setPreviewQuestion((current) => current?.id === updatedQuestion.id ? updatedQuestion : current);
+      setSourceEditorQuestion(updatedQuestion);
+    } catch (reason) {
+      setQuestionAssetError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setUploadingQuestionAssetId(null);
+      setDraggedQuestionAssetId(null);
+    }
+  };
+
+  const deleteQuestionAsset = async (assetId: string, figureNumber: number) => {
+    if (!sourceEditorQuestion || uploadingQuestionAssetId || deletingQuestionAssetId) return;
+    const confirmed = window.confirm(`Delete Figure ${figureNumber}?\n\nIts marker will be removed from the question source. The image file will be moved to Trash.`);
+    if (!confirmed) return;
+
+    setDeletingQuestionAssetId(assetId);
+    setQuestionAssetError(null);
+    try {
+      const updatedQuestion = await window.workbench.papers.deleteQuestionAsset(sourceEditorQuestion.id, assetId);
+      setSourceDraft((current) => withoutFigureMarker(current, assetId));
+      setQuestions((current) => current.map((question) => question.id === updatedQuestion.id ? updatedQuestion : question));
+      setPreviewQuestion((current) => current?.id === updatedQuestion.id ? updatedQuestion : current);
+      setSourceEditorQuestion(updatedQuestion);
+    } catch (reason) {
+      setQuestionAssetError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setDeletingQuestionAssetId(null);
+    }
+  };
+
+  const dropQuestionAsset = (event: ReactDragEvent<HTMLElement>, assetId: string | null) => {
+    event.preventDefault();
+    const file = Array.from(event.dataTransfer.files).find((candidate) => candidate.type.startsWith('image/'));
+    if (!file) {
+      setQuestionAssetError('Drop a supported image file here.');
+      setDraggedQuestionAssetId(null);
+      return;
+    }
+    void uploadQuestionAsset(file, assetId);
+  };
 
   const saveQuestionTopic = async () => {
     if (!topicEditorQuestion || !topicDraft || savingQuestionTopic) return;
@@ -873,7 +1049,15 @@ export function PapersWorkspace({
                 <button className={viewMode === 'preview' ? 'active' : ''} type="button" onClick={() => setViewMode('preview')}><Grid2X2 size={13} />Preview</button>
                 <button className={viewMode === 'list' ? 'active' : ''} type="button" onClick={() => setViewMode('list')}><List size={13} />List</button>
               </div>
-            ) : <span className="papers-control-count">{visibleQuestions.length} results</span>}
+            ) : (
+              <div className="question-database-bulk">
+                <span className="papers-control-count">{visibleQuestions.length} results</span>
+                <button type="button" disabled={!visibleQuestions.length} aria-pressed={allVisibleQuestionsSelected} onClick={toggleAllVisibleQuestions}>
+                  <span className={`question-selection-square ${allVisibleQuestionsSelected ? 'is-selected' : ''}`}>{allVisibleQuestionsSelected && <Check size={10} />}</span>
+                  {allVisibleQuestionsSelected ? 'Clear visible' : 'Select all'}
+                </button>
+              </div>
+            )}
           </div>
 
           {error && <div className="papers-error">{error}</div>}
@@ -919,16 +1103,24 @@ export function PapersWorkspace({
             {section === 'database' ? (
               <div className="question-database">
                 {visibleQuestions.map((question) => {
-                  const paper = catalog?.papers.find((candidate) => candidate.id === question.paperId);
                   const selected = isSelected({ kind: 'question', id: question.id });
                   return (
-                    <article className={`question-database-row ${selected ? 'question-database-row--selected' : ''}`} key={question.id}>
-                      <span className="question-database-index">Q{questionNumber(question)}</span>
+                    <article
+                      className={`question-database-row ${selected ? 'question-database-row--selected' : ''}`}
+                      key={question.id}
+                      onClick={(event) => {
+                        if ((event.target as Element).closest('button')) return;
+                        toggleQuestion(question.id);
+                      }}
+                    >
+                      <button className={`question-database-select-square ${selected ? 'is-selected' : ''}`} type="button" aria-label={`${selected ? 'Deselect' : 'Select'} question ${questionNumber(question)}`} aria-pressed={selected} onClick={() => toggleQuestion(question.id)}>
+                        {selected && <Check size={11} />}
+                      </button>
                       <div className="question-database-copy">
                         <div className="question-database-meta">
-                          <button type="button" disabled={!paper} onClick={() => paper && void window.workbench.papers.open(paper.relativePath)}>{question.paperTitle}</button>
                           <span>{question.coursePaper}</span>{question.year && <span>{question.year}</span>}
-                          {question.topics.map((value) => <span key={value}>{value}</span>)}
+                          <span>Q{questionNumber(question)}</span>
+                          {displayedQuestionTopics(question).map((value) => <span key={value}>{value}</span>)}
                           {question.syllabusCodes.map((value) => {
                             const detail = syllabusTopicLabel(value);
                             return <span className="question-database-syllabus-code" title={detail.title} key={value}>{detail.code}</span>;
@@ -939,13 +1131,6 @@ export function PapersWorkspace({
                       </div>
                       <div className="question-database-actions">
                         <button className="question-database-preview" type="button" onClick={() => setPreviewQuestion(question)}><Eye size={13} />Preview</button>
-                        <button className={`question-database-add ${selected ? 'is-selected' : ''}`} type="button" aria-pressed={selected} onClick={() => toggleQuestion(question.id)}>
-                          {selected ? <><Check size={13} />Selected</> : 'Select'}
-                        </button>
-                        <div className="question-database-more" data-question-menu={question.id}>
-                          <button type="button" aria-label={`More actions for question ${questionNumber(question)}`} aria-expanded={questionMenuId === question.id} title="More actions" onClick={() => setQuestionMenuId((current) => current === question.id ? null : question.id)}><MoreHorizontal size={14} /></button>
-                          {questionMenuId === question.id && <div role="menu"><button type="button" role="menuitem" onClick={() => openSourceEditor(question)}><Code2 size={12} />Edit source</button><button type="button" role="menuitem" onClick={() => openTopicEditor(question)}><Pencil size={12} />Edit topic</button></div>}
-                        </div>
                       </div>
                     </article>
                   );
@@ -1038,8 +1223,15 @@ export function PapersWorkspace({
         <div className="dialog-backdrop question-preview-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewQuestion(null); }}>
           <section className="question-preview-dialog" role="dialog" aria-modal="true" aria-label={`Preview question ${questionNumber(previewQuestion)}`}>
             <header>
-              <div><span>QUESTION PREVIEW</span><h2>Question {questionNumber(previewQuestion)}</h2><p>{previewQuestion.paperTitle} · {previewQuestion.topics.join(' · ')}</p></div>
-              <button type="button" aria-label="Close question preview" onClick={() => setPreviewQuestion(null)}><X size={15} /></button>
+              <div><span>QUESTION PREVIEW</span><h2>Question {questionNumber(previewQuestion)}</h2><p>{previewQuestion.paperTitle} · {displayedQuestionTopics(previewQuestion).join(' · ')}</p></div>
+              <div className="question-preview-header-actions">
+                <div className="question-preview-navigation">
+                  <button type="button" disabled={!previousPreviewQuestion} aria-label="Previous question" title="Previous question (Left arrow)" onClick={() => previousPreviewQuestion && setPreviewQuestion(previousPreviewQuestion)}><ChevronLeft size={14} /></button>
+                  <span>{previewQuestionIndex >= 0 ? previewQuestionIndex + 1 : '–'} / {visibleQuestions.length}</span>
+                  <button type="button" disabled={!nextPreviewQuestion} aria-label="Next question" title="Next question (Right arrow)" onClick={() => nextPreviewQuestion && setPreviewQuestion(nextPreviewQuestion)}><ChevronRight size={14} /></button>
+                </div>
+                <button type="button" aria-label="Close question preview" onClick={() => setPreviewQuestion(null)}><X size={15} /></button>
+              </div>
             </header>
             <div className="question-preview-scroll">
               <article className="question-preview-paper">
@@ -1051,7 +1243,7 @@ export function PapersWorkspace({
               <button className="secondary-action question-preview-original" type="button" onClick={() => { const paper = catalog?.papers.find((candidate) => candidate.id === previewQuestion.paperId); if (paper) void window.workbench.papers.open(paper.relativePath); }}>Open original PDF</button>
               <div className="question-preview-actions">
                 <button className="secondary-action" type="button" onClick={() => openTopicEditor(previewQuestion)}><Tags size={13} />Edit topic</button>
-                <button className="secondary-action" type="button" onClick={() => openSourceEditor(previewQuestion)}><Code2 size={13} />Edit source</button>
+                <button className="secondary-action" type="button" onClick={() => openSourceEditor(previewQuestion)}><Code2 size={13} />Edit question</button>
                 <button className="primary-action" type="button" aria-pressed={isSelected({ kind: 'question', id: previewQuestion.id })} onClick={() => toggleQuestion(previewQuestion.id)}>{isSelected({ kind: 'question', id: previewQuestion.id }) ? <><Check size={13} />Selected</> : 'Select'}</button>
               </div>
             </footer>
@@ -1084,21 +1276,71 @@ export function PapersWorkspace({
       )}
 
       {sourceEditorQuestion && (
-        <div className="dialog-backdrop papers-source-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingQuestionSource) setSourceEditorQuestion(null); }}>
+        <div className="dialog-backdrop papers-source-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingQuestionSource && !uploadingQuestionAssetId && !deletingQuestionAssetId) setSourceEditorQuestion(null); }}>
           <form className="papers-topic-dialog papers-source-dialog" onSubmit={(event) => { event.preventDefault(); void saveQuestionSource(); }}>
             <header>
-              <div><span>EDIT SOURCE</span><h2>Question {questionNumber(sourceEditorQuestion)}</h2><p>{sourceEditorQuestion.paperTitle}</p></div>
-              <button type="button" aria-label="Close source editor" disabled={savingQuestionSource} onClick={() => setSourceEditorQuestion(null)}><X size={15} /></button>
+              <div><span>EDIT QUESTION</span><h2>Question {questionNumber(sourceEditorQuestion)}</h2><p>{sourceEditorQuestion.paperTitle} · source and figures</p></div>
+              <button type="button" aria-label="Close source editor" disabled={savingQuestionSource || Boolean(uploadingQuestionAssetId) || Boolean(deletingQuestionAssetId)} onClick={() => setSourceEditorQuestion(null)}><X size={15} /></button>
             </header>
-            <label className="papers-source-editor">
-              <span>Question body LaTeX</span>
-              <textarea autoFocus spellCheck={false} value={sourceDraft} onChange={(event) => setSourceDraft(event.target.value)} disabled={savingQuestionSource} />
-            </label>
-            <p className="papers-source-help">Edit the indexed LaTeX body directly. Keep any <code>[[FIGURE:…]]</code> markers where their figures should appear.</p>
+            <div className="papers-source-workspace">
+              <div>
+                <label className="papers-source-editor">
+                  <span>Question body LaTeX</span>
+                  <textarea autoFocus spellCheck={false} value={sourceDraft} onChange={(event) => setSourceDraft(event.target.value)} disabled={savingQuestionSource} />
+                </label>
+                <p className="papers-source-help">Keep each <code>[[FIGURE:…]]</code> marker where its figure should appear. New uploads add their marker automatically.</p>
+              </div>
+              <section className="papers-figure-editor" aria-label="Question figures">
+                <div className="papers-figure-editor-heading"><div><strong>Figures</strong><span>{sourceEditorQuestion.assets.length} attached</span></div><small>Changes save immediately</small></div>
+                <div className="papers-figure-list">
+                  {sourceEditorQuestion.assets.map((asset, index) => {
+                    const uploading = uploadingQuestionAssetId === asset.id;
+                    const deleting = deletingQuestionAssetId === asset.id;
+                    const dragging = draggedQuestionAssetId === asset.id;
+                    return (
+                      <article
+                        className={`papers-figure-card ${dragging ? 'is-dragging' : ''} ${deleting ? 'is-deleting' : ''}`}
+                        key={asset.id}
+                        onDragEnter={(event) => { event.preventDefault(); setDraggedQuestionAssetId(asset.id); }}
+                        onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
+                        onDragLeave={() => setDraggedQuestionAssetId(null)}
+                        onDrop={(event) => dropQuestionAsset(event, asset.id)}
+                      >
+                        <img src={`file://${encodeURI(asset.path)}?asset=${encodeURIComponent(asset.fileName)}`} alt={asset.description || `Figure ${index + 1}`} />
+                        <div className="papers-figure-card-copy"><strong>Figure {index + 1}</strong><span>{asset.fileName}</span><small>{asset.width} × {asset.height}px</small></div>
+                        <div className="papers-figure-card-actions">
+                          <label className="papers-figure-replace">
+                            {uploading ? <><LoaderCircle size={12} />Uploading…</> : <><ImagePlus size={12} />Replace</>}
+                            <input type="file" accept="image/*" disabled={Boolean(uploadingQuestionAssetId) || Boolean(deletingQuestionAssetId)} onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void uploadQuestionAsset(file, asset.id); }} />
+                          </label>
+                          <button className="papers-figure-delete" type="button" disabled={Boolean(uploadingQuestionAssetId) || Boolean(deletingQuestionAssetId)} onClick={() => void deleteQuestionAsset(asset.id, index + 1)}>
+                            {deleting ? <><LoaderCircle size={12} />Deleting…</> : <><Trash2 size={12} />Delete</>}
+                          </button>
+                        </div>
+                        <span className="papers-figure-drop-hint">Drop an image here to replace</span>
+                      </article>
+                    );
+                  })}
+                  <label
+                    className={`papers-figure-add ${draggedQuestionAssetId === 'new' ? 'is-dragging' : ''}`}
+                    onDragEnter={(event) => { event.preventDefault(); setDraggedQuestionAssetId('new'); }}
+                    onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
+                    onDragLeave={() => setDraggedQuestionAssetId(null)}
+                    onDrop={(event) => dropQuestionAsset(event, null)}
+                  >
+                    {uploadingQuestionAssetId === 'new' ? <LoaderCircle size={17} /> : <ImagePlus size={17} />}
+                    <strong>{uploadingQuestionAssetId === 'new' ? 'Uploading figure…' : 'Add figure'}</strong>
+                    <span>Drop an image or click to choose</span>
+                    <input type="file" accept="image/*" disabled={Boolean(uploadingQuestionAssetId) || Boolean(deletingQuestionAssetId)} onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void uploadQuestionAsset(file, null); }} />
+                  </label>
+                </div>
+              </section>
+            </div>
+            {questionAssetError && <div className="new-project-error">{questionAssetError}</div>}
             {sourceEditorError && <div className="new-project-error">{sourceEditorError}</div>}
             <footer>
-              <button className="secondary-action" type="button" disabled={savingQuestionSource} onClick={() => setSourceEditorQuestion(null)}>Cancel</button>
-              <button className="primary-action" type="submit" disabled={!sourceDraft.trim() || savingQuestionSource}>{savingQuestionSource ? <><LoaderCircle size={13} />Saving…</> : 'Save source'}</button>
+              <button className="secondary-action" type="button" disabled={savingQuestionSource || Boolean(uploadingQuestionAssetId) || Boolean(deletingQuestionAssetId)} onClick={() => setSourceEditorQuestion(null)}>Cancel</button>
+              <button className="primary-action" type="submit" disabled={!sourceDraft.trim() || savingQuestionSource || Boolean(uploadingQuestionAssetId) || Boolean(deletingQuestionAssetId)}>{savingQuestionSource ? <><LoaderCircle size={13} />Saving…</> : 'Save source'}</button>
             </footer>
           </form>
         </div>
@@ -1155,6 +1397,7 @@ export function PapersWorkspace({
           </form>
         </div>
       )}
+
     </section>
   );
 }

@@ -26,6 +26,7 @@ import {
 import {
   clearPaperOpenAIKey,
   categorizeWorksheet,
+  deleteIndexedQuestionAsset,
   deleteWorksheet,
   exportWorksheetPdf,
   exportAcademicPaperSelection,
@@ -41,6 +42,7 @@ import {
   revealWorksheets,
   setPaperOpenAIKey,
   transcribeAcademicPaper,
+  updateIndexedQuestionAsset,
   updateIndexedQuestionSource,
   updateIndexedQuestionTopics,
 } from './papers-service';
@@ -88,6 +90,8 @@ function registerPaperHandlers() {
   ipcMain.handle('papers:list-questions', () => listIndexedPaperQuestions());
   ipcMain.handle('papers:update-question-topics', (_event, questionId: string, topics: string[]) => updateIndexedQuestionTopics(questionId, topics));
   ipcMain.handle('papers:update-question-source', (_event, questionId: string, text: string) => updateIndexedQuestionSource(questionId, text));
+  ipcMain.handle('papers:update-question-asset', (_event, questionId: string, assetId: string | null, bytes: Uint8Array, originalName: string) => updateIndexedQuestionAsset(questionId, assetId, bytes, originalName));
+  ipcMain.handle('papers:delete-question-asset', (_event, questionId: string, assetId: string) => deleteIndexedQuestionAsset(questionId, assetId));
   ipcMain.handle('papers:read-pdf', (_event, relativePath: string) => readAcademicPaperPdf(relativePath));
   ipcMain.handle('papers:open', (_event, relativePath: string) => openAcademicPaper(relativePath));
   ipcMain.handle('papers:reveal-archive', () => revealAcademicPaperArchive());

@@ -866,4 +866,60 @@ export const questionDatabaseTopicPresets: QuestionDatabaseTopicPreset[] = partI
   return [topicPreset(module.id, module.paper, module.title, module.sections)];
 });
 
+const mathematicsTopicEvidence: Array<[string, RegExp]> = [
+  ['Vectors', /(?:\\mathbf\{|\bvector(?:s|ial)?\b|scalar product|vector product|cross product|dot product|triple product|equation of (?:a )?(?:line|plane))/i],
+  ['Functions and complex numbers', /(?:\bcomplex (?:number|variable|plane)|argand|de moivre|taylor(?:'s)? (?:series|theorem|expansion)|l['’]?h[oô]pital|hyperbolic|asymptot|\blimit\b)/i],
+  ['Ordinary differential equations', /(?:ordinary differential|difference equation|integrating factor|complementary function|particular integral|general solution|first[- ]order|second[- ]order)/i],
+  ['Matrices', /(?:\\begin\{(?:b|p|v)?matrix\}|\bmatri(?:x|ces)\b|eigenvalue|eigenvector|null space|linear transformation|orthogonal transformation)/i],
+  ['Steps, impulses and linear-system response', /(?:\blinear system\b|step response|impulse response|convolution|unit step|unit impulse)/i],
+  ['Fourier series', /(?:fourier|sine series|cosine series|fourier coefficient)/i],
+  ['Probability', /(?:\bprobability\b|conditional probability|random variable|standard deviation|\bvariance\b|normal distribution|permutation|combination)/i],
+  ['Functions of several variables', /(?:partial derivative|\\partial|\bgradient\b|\\nabla|stationary (?:point|value)|unconstrained extrem|multivariable|function(?:s)? of (?:two|several) variables|implicit differentiation|chain rule|contours? of constant)/i],
+  ['Laplace transforms', /(?:laplace transform|inverse laplace)/i],
+];
+
+/**
+ * Select the single 1P4 syllabus section that a question is fundamentally
+ * assessing. Evidence from later-taught sections wins over prerequisite
+ * techniques: for example, a gradient question remains Functions of several
+ * variables even when it also uses vectors.
+ */
+export function dominantPartIa1P4Topic(
+  text: string,
+  syllabusCodes: string[],
+  storedTopics: string[] = [],
+): string | null {
+  const paperPresets = questionDatabaseTopicPresets.filter((preset) => preset.paper === '1P4');
+  const normalizedStoredTopics = storedTopics.map((topic) => topic.trim().toLowerCase());
+
+  // A single detailed stored topic represents an explicit user edit and must
+  // remain authoritative. Broad legacy labels are intentionally excluded.
+  if (storedTopics.length === 1) {
+    const explicitPreset = paperPresets.find((preset) => (
+      preset.label.toLowerCase() === normalizedStoredTopics[0]
+    ));
+    if (explicitPreset) return explicitPreset.label;
+  }
+
+  const codeSet = new Set(syllabusCodes);
+  if (syllabusCodes.some((code) => code.startsWith('CP-'))) return 'Computing';
+
+  const evidencedTopics = new Set<string>();
+  for (const preset of paperPresets) {
+    if (preset.label === 'Computing') continue;
+    const acceptedCodes = new Set([...preset.topicIds, ...preset.topicCodes]);
+    if (syllabusCodes.some((code) => acceptedCodes.has(code))) evidencedTopics.add(preset.label);
+  }
+  for (const [label, pattern] of mathematicsTopicEvidence) {
+    if (pattern.test(text)) evidencedTopics.add(label);
+  }
+
+  // Presets follow teaching order, so searching backwards implements the
+  // requested latest-essential-topic precedence without exposing every
+  // prerequisite as an additional category.
+  const mathematicsPresets = paperPresets.filter((preset) => preset.label !== 'Computing');
+  return [...mathematicsPresets].reverse().find((preset) => evidencedTopics.has(preset.label))?.label
+    ?? (codeSet.size ? null : 'Mathematics');
+}
+
 export const partIaSyllabusTopicCount = partIaSyllabus.reduce((count, module) => count + syllabusTopicsForModule(module).length, 0);

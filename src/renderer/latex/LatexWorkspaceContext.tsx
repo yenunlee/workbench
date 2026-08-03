@@ -83,6 +83,20 @@ export function LatexWorkspaceProvider({ children }: { children: ReactNode }) {
     setProjects(await window.workbench.latex.listProjects());
   }, []);
 
+  const clearProject = useCallback(() => {
+    setProject(null);
+    setActiveFile('');
+    activeFileRef.current = '';
+    setSourceState('');
+    sourceRef.current = '';
+    setDocumentTitleState('Document');
+    setSaveState('saved');
+    setCompileState('idle');
+    setCompileResult(null);
+    setPdfData(null);
+    setError(null);
+  }, []);
+
   const loadProject = useCallback(async (snapshot: LatexProject, shouldCompile = true) => {
     setProject(snapshot);
     setCompileResult(null);
@@ -111,7 +125,8 @@ export function LatexWorkspaceProvider({ children }: { children: ReactNode }) {
       .initialize()
       .then(async (snapshot) => {
         if (!cancelled) {
-          await loadProject(snapshot);
+          if (snapshot) await loadProject(snapshot);
+          else clearProject();
           await refreshProjects();
         }
       })
@@ -121,7 +136,7 @@ export function LatexWorkspaceProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [loadProject, refreshProjects]);
+  }, [clearProject, loadProject, refreshProjects]);
 
   const save = useCallback(async () => {
     const file = activeFileRef.current;
@@ -255,13 +270,16 @@ export function LatexWorkspaceProvider({ children }: { children: ReactNode }) {
     if (deletingActiveProject && saveState !== 'saved') await save();
     try {
       const nextProject = await window.workbench.latex.deleteProject(root);
-      if (deletingActiveProject) await loadProject(nextProject);
+      if (deletingActiveProject) {
+        if (nextProject) await loadProject(nextProject);
+        else clearProject();
+      }
       await refreshProjects();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
       throw reason;
     }
-  }, [loadProject, project?.root, refreshProjects, save, saveState]);
+  }, [clearProject, loadProject, project?.root, refreshProjects, save, saveState]);
 
   const switchProject = useCallback(
     async (root: string) => {

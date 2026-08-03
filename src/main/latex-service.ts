@@ -24,48 +24,6 @@ const processEnv = {
   PATH: [...executableSearchPaths, process.env.PATH ?? ''].join(':'),
 };
 
-const starterMain = String.raw`\documentclass[11pt]{article}
-\usepackage[margin=1in]{geometry}
-\usepackage{amsmath,amssymb}
-\usepackage{microtype}
-\usepackage[hidelinks]{hyperref}
-
-\title{Welcome to Workbench Studio}
-\author{Your local writing workspace}
-\date{\today}
-
-\begin{document}
-\maketitle
-
-\input{sections/introduction}
-
-\section{A first calculation}
-For a lightly damped oscillator, the displacement satisfies
-\begin{equation}
-  m\ddot{x} + c\dot{x} + kx = F_0\cos(\omega t).
-\end{equation}
-The editor, compiler, and preview are all running locally on your Mac.
-
-\section{Next steps}
-Double-click a line in the source to locate it in the PDF. Double-click the PDF to return to the corresponding source line.
-
-\end{document}
-`;
-
-const starterIntroduction = String.raw`\section{A calm place to think}
-Workbench Studio combines a structured LaTeX project with a fast local preview. Files remain on your machine and compile with your TeX Live installation.
-
-Use the project tree to split a large document into chapters, sections, bibliographies, figures, and local style packages.
-`;
-
-const starterBibliography = String.raw`@book{lamport1994latex,
-  author    = {Leslie Lamport},
-  title     = {LaTeX: A Document Preparation System},
-  year      = {1994},
-  publisher = {Addison-Wesley}
-}
-`;
-
 let activeProjectRoot: string | null = null;
 
 type ProjectRegistry = {
@@ -220,28 +178,6 @@ function resolveProjectPath(relativePath: string) {
 
 function normalizeRelativePath(absolutePath: string) {
   return path.relative(requireProjectRoot(), absolutePath).split(path.sep).join('/');
-}
-
-async function ensureStarterProject() {
-  const root = path.join(app.getPath('documents'), 'Workbench', 'Projects', 'Welcome');
-  await fs.mkdir(path.join(root, 'sections'), { recursive: true });
-
-  const files: Array<[string, string]> = [
-    ['main.tex', starterMain],
-    [path.join('sections', 'introduction.tex'), starterIntroduction],
-    ['references.bib', starterBibliography],
-  ];
-
-  for (const [relativePath, contents] of files) {
-    const destination = path.join(root, relativePath);
-    try {
-      await fs.access(destination);
-    } catch {
-      await fs.writeFile(destination, contents, 'utf8');
-    }
-  }
-
-  return root;
 }
 
 async function listFiles(directory: string, root = directory): Promise<LatexFileNode[]> {
@@ -415,14 +351,24 @@ function parseSyncOutput(output: string) {
 
 export async function initializeLatexProject() {
   if (!activeProjectRoot) {
-    const starterRoot = await ensureStarterProject();
     const registry = await readProjectRegistry();
-    activeProjectRoot = registry.activeRoot && (await isDirectory(registry.activeRoot))
-      ? registry.activeRoot
-      : starterRoot;
-    await rememberProject(activeProjectRoot);
+    const discoveredRoots = await discoverDefaultProjects();
+    const candidates = [
+      registry.activeRoot,
+      ...registry.projects.map((entry) => entry.root),
+      ...discoveredRoots,
+    ].filter((candidate, index, values): candidate is string => (
+      Boolean(candidate) && values.indexOf(candidate) === index
+    ));
+    for (const candidate of candidates) {
+      if (await isDirectory(candidate)) {
+        activeProjectRoot = candidate;
+        await rememberProject(candidate);
+        break;
+      }
+    }
   }
-  return createSnapshot();
+  return activeProjectRoot ? createSnapshot() : null;
 }
 
 export async function openLatexProject() {
@@ -508,16 +454,18 @@ export async function deleteLatexProject(root: string) {
     for (const candidate of candidates) {
       if (await isDirectory(candidate)) { nextRoot = candidate; break; }
     }
-    activeProjectRoot = nextRoot ?? await ensureStarterProject();
+    activeProjectRoot = nextRoot;
     registry.activeRoot = activeProjectRoot;
-    registry.projects = [
-      { root: activeProjectRoot, lastOpenedAt: Date.now() },
-      ...registry.projects.filter((entry) => entry.root !== activeProjectRoot),
-    ];
+    if (activeProjectRoot) {
+      registry.projects = [
+        { root: activeProjectRoot, lastOpenedAt: Date.now() },
+        ...registry.projects.filter((entry) => entry.root !== activeProjectRoot),
+      ];
+    }
   }
 
   await writeProjectRegistry(registry);
-  return createSnapshot();
+  return activeProjectRoot ? createSnapshot() : null;
 }
 
 export async function switchLatexProject(root: string) {

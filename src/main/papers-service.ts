@@ -20,7 +20,12 @@ import type {
   PaperTranscription,
   WorksheetRecord,
 } from '../shared/latex-types';
-import { syllabusTopicsForPaper, type PartIAPaperCode } from '../shared/part-ia-syllabus';
+import {
+  dominantPartIa1P4Topic,
+  questionDatabaseTopicPresets,
+  syllabusTopicsForPaper,
+  type PartIAPaperCode,
+} from '../shared/part-ia-syllabus';
 import { getActiveLatexProjectRoot } from './latex-service';
 
 const execFileAsync = promisify(execFile);
@@ -35,6 +40,13 @@ const courseTopics: Record<string, string[]> = {
   '1P3': ['Circuits', 'Electronics', 'Electromagnetism'],
   '1P4': ['Mathematics', 'Computing'],
 };
+
+function indexTopicsForPaper(coursePaper: string, fallback: string[]) {
+  if (coursePaper !== '1P4') return fallback.length ? fallback : courseTopics[coursePaper] ?? [];
+  return questionDatabaseTopicPresets
+    .filter((preset) => preset.paper === '1P4')
+    .map((preset) => preset.label);
+}
 
 const topicKeywords: Array<[string, string[]]> = [
   ['Mechanics', ['force', 'momentum', 'velocity', 'acceleration', 'rigid body', 'friction']],
@@ -115,6 +127,21 @@ function worksheetsIndexPath() {
   return path.join(worksheetsRoot(), 'worksheets.json');
 }
 
+const worksheetPaperCategories = new Set<PartIAPaperCode>(['1P1', '1P2', '1P3', '1P4']);
+
+function normalizeWorksheetCategory(value: string) {
+  const normalized = value.trim().replace(/\s+/g, ' ');
+  const paperCode = normalized.toUpperCase() as PartIAPaperCode;
+  if (worksheetPaperCategories.has(paperCode)) return paperCode;
+  const legacyTopic = questionDatabaseTopicPresets.find((preset) => preset.label.toLowerCase() === normalized.toLowerCase());
+  if (legacyTopic) return legacyTopic.paper;
+  return 'General';
+}
+
+function secretPath() {
+  return path.join(app.getPath('userData'), 'secrets', 'papers.json');
+}
+
 function resolveWorksheetFile(fileName: string) {
   if (path.basename(fileName) !== fileName || path.extname(fileName).toLowerCase() !== '.pdf') {
     throw new Error('The worksheet index contains an invalid file path.');
@@ -125,7 +152,9 @@ function resolveWorksheetFile(fileName: string) {
 async function readWorksheetIndex(): Promise<WorksheetRecord[]> {
   try {
     const parsed = JSON.parse(await fs.readFile(worksheetsIndexPath(), 'utf8')) as { worksheets?: WorksheetRecord[] };
-    return Array.isArray(parsed.worksheets) ? parsed.worksheets : [];
+    return Array.isArray(parsed.worksheets)
+      ? parsed.worksheets.map((worksheet) => ({ ...worksheet, category: normalizeWorksheetCategory(worksheet.category) }))
+      : [];
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
@@ -154,10 +183,6 @@ async function availableWorksheetFileName(title: string) {
       return candidate;
     }
   }
-}
-
-function secretPath() {
-  return path.join(app.getPath('userData'), 'secrets.json');
 }
 
 function resolveArchivePath(relativePath: string) {
@@ -189,6 +214,15 @@ function ensureQuestionColumns(database: DatabaseSync) {
   );
   if (!columns.has('syllabus_codes_json')) {
     database.exec("ALTER TABLE questions ADD COLUMN syllabus_codes_json TEXT NOT NULL DEFAULT '[]'");
+  }
+}
+
+function ensureQuestionAssetOverrideColumns(database: DatabaseSync) {
+  const columns = new Set(
+    (database.prepare('PRAGMA table_info(question_asset_overrides)').all() as Array<{ name: string }>).map((column) => column.name),
+  );
+  if (!columns.has('deleted')) {
+    database.exec('ALTER TABLE question_asset_overrides ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
   }
 }
 
@@ -237,6 +271,17 @@ function openDatabase() {
       text TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS question_asset_overrides (
+      asset_id TEXT PRIMARY KEY,
+      question_id TEXT NOT NULL,
+      path TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      width INTEGER NOT NULL DEFAULT 0,
+      height INTEGER NOT NULL DEFAULT 0,
+      deleted INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS question_asset_overrides_question_id ON question_asset_overrides(question_id);
     CREATE TABLE IF NOT EXISTS assets (
       id TEXT PRIMARY KEY,
       paper_id TEXT NOT NULL REFERENCES papers(id),
@@ -251,6 +296,7 @@ function openDatabase() {
   `);
   ensureAssetColumns(database);
   ensureQuestionColumns(database);
+  ensureQuestionAssetOverrideColumns(database);
   database.exec('CREATE INDEX IF NOT EXISTS assets_question_id ON assets(question_id)');
   return database;
 }
@@ -357,6 +403,10 @@ function indexedQuestionFromRow(database: DatabaseSync, row: DatabaseQuestionRow
   if (!topicOverride && coursePaper === '1P1' && isMechanicalVibrationQuestion(text, syllabusCodes)) {
     topics = ['Mechanical Vibrations'];
   }
+  if (!topicOverride && coursePaper === '1P4') {
+    const dominantTopic = dominantPartIa1P4Topic(text, syllabusCodes, topics);
+    if (dominantTopic && dominantTopic !== 'Mathematics') topics = [dominantTopic];
+  }
   return {
     id: String(row.id),
     paperId: String(row.paper_id),
@@ -430,6 +480,40 @@ function applyStoredQuestionSourceOverrides(questions: PaperQuestion[]) {
   }
 }
 
+function applyStoredQuestionAssetOverrides(questions: PaperQuestion[]) {
+  const database = openDatabase();
+  try {
+    const findOverrides = database.prepare(`
+      SELECT asset_id, path, description, width, height, deleted
+      FROM question_asset_overrides
+      WHERE question_id = ?
+      ORDER BY updated_at ASC
+    `);
+    for (const question of questions) {
+      const rows = findOverrides.all(question.id) as DatabaseQuestionRow[];
+      for (const row of rows) {
+        if (Number(row.deleted ?? 0)) {
+          question.assets = question.assets.filter((candidate) => candidate.id !== String(row.asset_id));
+          continue;
+        }
+        const asset: PaperQuestionAsset = {
+          id: String(row.asset_id),
+          fileName: path.basename(String(row.path)),
+          path: String(row.path),
+          description: String(row.description ?? ''),
+          width: Number(row.width ?? 0),
+          height: Number(row.height ?? 0),
+        };
+        const existingIndex = question.assets.findIndex((candidate) => candidate.id === asset.id);
+        if (existingIndex >= 0) question.assets[existingIndex] = asset;
+        else question.assets.push(asset);
+      }
+    }
+  } finally {
+    database.close();
+  }
+}
+
 export async function updateIndexedQuestionSource(questionId: string, text: string): Promise<IndexedPaperQuestion> {
   const normalizedQuestionId = questionId.trim();
   if (!normalizedQuestionId) throw new Error('Question id is required.');
@@ -491,6 +575,256 @@ export async function updateIndexedQuestionSource(questionId: string, text: stri
   return updatedQuestion;
 }
 
+export async function updateIndexedQuestionAsset(
+  questionId: string,
+  assetId: string | null,
+  bytes: Uint8Array,
+  originalName: string,
+): Promise<IndexedPaperQuestion> {
+  const normalizedQuestionId = questionId.trim();
+  if (!normalizedQuestionId) throw new Error('Question id is required.');
+  if (!bytes?.byteLength) throw new Error('Choose an image to upload.');
+  if (bytes.byteLength > 25 * 1024 * 1024) throw new Error('Images must be smaller than 25 MB.');
+
+  let normalizedImage: Buffer;
+  try {
+    normalizedImage = await sharp(Buffer.from(bytes), { limitInputPixels: 60_000_000 })
+      .rotate()
+      .flatten({ background: '#ffffff' })
+      .png({ compressionLevel: 9 })
+      .toBuffer();
+  } catch {
+    throw new Error('Workbench could not read this image. Upload a PNG, JPEG, WebP, TIFF, GIF, HEIC, or HEIF file.');
+  }
+  const metadata = await sharp(normalizedImage).metadata();
+  if (!metadata.width || !metadata.height) throw new Error('The uploaded image has invalid dimensions.');
+
+  const database = openDatabase();
+  let updatedQuestion: IndexedPaperQuestion;
+  let outputDirectory: string;
+  let uploadedAsset: PaperQuestionAsset;
+  try {
+    const row = queryQuestionById(database, normalizedQuestionId);
+    if (!row) throw new Error('This indexed question no longer exists.');
+    const transcription = database.prepare('SELECT output_directory FROM transcriptions WHERE paper_id = ?')
+      .get(String(row.paper_id)) as DatabaseQuestionRow | undefined;
+    if (!transcription) throw new Error('This question no longer has a transcription directory.');
+    outputDirectory = String(transcription.output_directory);
+
+    const existingAsset = assetId
+      ? database.prepare('SELECT * FROM assets WHERE id = ? AND question_id = ?').get(assetId, normalizedQuestionId) as DatabaseQuestionRow | undefined
+      : undefined;
+    if (assetId && !existingAsset) throw new Error('This figure no longer belongs to the selected question.');
+
+    const resolvedAssetId = assetId || `${normalizedQuestionId}-manual-${randomUUID()}`;
+    const sourceStem = slugify(path.basename(originalName || 'uploaded-figure', path.extname(originalName || '')));
+    const fileName = `${slugify(String(row.label))}-${sourceStem}-${Date.now()}.png`;
+    const assetsDirectory = path.join(outputDirectory, 'assets');
+    const destination = path.join(assetsDirectory, fileName);
+    await fs.mkdir(assetsDirectory, { recursive: true });
+    await fs.writeFile(destination, normalizedImage);
+
+    uploadedAsset = {
+      id: resolvedAssetId,
+      fileName,
+      path: destination,
+      description: String(existingAsset?.description ?? `Uploaded figure: ${originalName || fileName}`),
+      width: metadata.width,
+      height: metadata.height,
+    };
+
+    database.exec('BEGIN');
+    try {
+      if (existingAsset) {
+        database.prepare(`
+          UPDATE assets SET path = ?, description = ?, width = ?, height = ?
+          WHERE id = ? AND question_id = ?
+        `).run(destination, uploadedAsset.description, metadata.width, metadata.height, resolvedAssetId, normalizedQuestionId);
+      } else {
+        database.prepare(`
+          INSERT INTO assets (id, paper_id, question_id, kind, path, description, width, height)
+          VALUES (?, ?, ?, 'figure', ?, ?, ?, ?)
+        `).run(resolvedAssetId, String(row.paper_id), normalizedQuestionId, destination, uploadedAsset.description, metadata.width, metadata.height);
+        const effectiveQuestion = indexedQuestionFromRow(database, row);
+        const marker = `[[FIGURE:${resolvedAssetId}]]`;
+        const updatedText = effectiveQuestion.text.includes(marker)
+          ? effectiveQuestion.text
+          : `${effectiveQuestion.text.trimEnd()}\n\n${marker}`;
+        database.prepare('UPDATE questions SET text = ? WHERE id = ?').run(updatedText, normalizedQuestionId);
+        database.prepare(`
+          INSERT INTO question_source_overrides (question_id, text, updated_at)
+          VALUES (?, ?, ?)
+          ON CONFLICT(question_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at
+        `).run(normalizedQuestionId, updatedText, Date.now());
+      }
+      database.prepare(`
+        INSERT INTO question_asset_overrides (asset_id, question_id, path, description, width, height, deleted, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+        ON CONFLICT(asset_id) DO UPDATE SET
+          path = excluded.path,
+          description = excluded.description,
+          width = excluded.width,
+          height = excluded.height,
+          deleted = 0,
+          updated_at = excluded.updated_at
+      `).run(resolvedAssetId, normalizedQuestionId, destination, uploadedAsset.description, metadata.width, metadata.height, Date.now());
+      const assetCount = Number((database.prepare('SELECT COUNT(*) AS count FROM assets WHERE paper_id = ?')
+        .get(String(row.paper_id)) as DatabaseQuestionRow).count ?? 0);
+      database.prepare('UPDATE transcriptions SET asset_count = ? WHERE paper_id = ?').run(assetCount, String(row.paper_id));
+      database.exec('COMMIT');
+    } catch (error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
+    updatedQuestion = indexedQuestionFromRow(database, queryQuestionById(database, normalizedQuestionId)!);
+  } finally {
+    database.close();
+  }
+
+  try {
+    const questionsPath = path.join(outputDirectory, 'questions.json');
+    const storedQuestions = JSON.parse(await fs.readFile(questionsPath, 'utf8')) as PaperQuestion[];
+    const storedQuestion = storedQuestions.find((question) => question.id === normalizedQuestionId);
+    if (storedQuestion) {
+      storedQuestion.text = updatedQuestion.text;
+      storedQuestion.assets = updatedQuestion.assets;
+      await fs.writeFile(questionsPath, `${JSON.stringify(storedQuestions, null, 2)}\n`, 'utf8');
+    }
+    const body = renderFigureTokens(updatedQuestion.text, updatedQuestion.assets, 'assets');
+    await fs.writeFile(
+      path.join(outputDirectory, 'sources', `${slugify(updatedQuestion.id)}.tex`),
+      renderQuestionEnvironment(updatedQuestion, body, updatedQuestion.paperTitle),
+      'utf8',
+    );
+  } catch {
+    // SQLite and the persistent asset override remain the source of truth.
+  }
+
+  return updatedQuestion;
+}
+
+function removeFigureMarker(text: string, assetId: string) {
+  const marker = `[[FIGURE:${assetId}]]`;
+  return text
+    .split(marker)
+    .join('')
+    .replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n')
+    .trim();
+}
+
+export async function deleteIndexedQuestionAsset(
+  questionId: string,
+  assetId: string,
+): Promise<IndexedPaperQuestion> {
+  const normalizedQuestionId = questionId.trim();
+  const normalizedAssetId = assetId.trim();
+  if (!normalizedQuestionId) throw new Error('Question id is required.');
+  if (!normalizedAssetId) throw new Error('Figure id is required.');
+
+  const database = openDatabase();
+  let updatedQuestion: IndexedPaperQuestion;
+  let outputDirectory: string;
+  let deletedAssetPath: string;
+  let assetStillReferenced = false;
+  try {
+    const row = queryQuestionById(database, normalizedQuestionId);
+    if (!row) throw new Error('This indexed question no longer exists.');
+    const transcription = database.prepare('SELECT output_directory FROM transcriptions WHERE paper_id = ?')
+      .get(String(row.paper_id)) as DatabaseQuestionRow | undefined;
+    if (!transcription) throw new Error('This question no longer has a transcription directory.');
+    outputDirectory = String(transcription.output_directory);
+
+    const existingAsset = database.prepare(`
+      SELECT id, path, description, width, height
+      FROM assets
+      WHERE id = ? AND question_id = ? AND kind = 'figure'
+    `).get(normalizedAssetId, normalizedQuestionId) as DatabaseQuestionRow | undefined;
+    if (!existingAsset) throw new Error('This figure no longer belongs to the selected question.');
+    deletedAssetPath = String(existingAsset.path);
+
+    const effectiveQuestion = indexedQuestionFromRow(database, row);
+    const updatedText = removeFigureMarker(effectiveQuestion.text, normalizedAssetId);
+
+    database.exec('BEGIN');
+    try {
+      database.prepare('DELETE FROM assets WHERE id = ? AND question_id = ?')
+        .run(normalizedAssetId, normalizedQuestionId);
+      database.prepare('UPDATE questions SET text = ? WHERE id = ?').run(updatedText, normalizedQuestionId);
+      database.prepare(`
+        INSERT INTO question_source_overrides (question_id, text, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(question_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at
+      `).run(normalizedQuestionId, updatedText, Date.now());
+      database.prepare(`
+        INSERT INTO question_asset_overrides (asset_id, question_id, path, description, width, height, deleted, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+        ON CONFLICT(asset_id) DO UPDATE SET
+          question_id = excluded.question_id,
+          path = excluded.path,
+          description = excluded.description,
+          width = excluded.width,
+          height = excluded.height,
+          deleted = 1,
+          updated_at = excluded.updated_at
+      `).run(
+        normalizedAssetId,
+        normalizedQuestionId,
+        deletedAssetPath,
+        String(existingAsset.description ?? ''),
+        Number(existingAsset.width ?? 0),
+        Number(existingAsset.height ?? 0),
+        Date.now(),
+      );
+      const assetCount = Number((database.prepare('SELECT COUNT(*) AS count FROM assets WHERE paper_id = ?')
+        .get(String(row.paper_id)) as DatabaseQuestionRow).count ?? 0);
+      database.prepare('UPDATE transcriptions SET asset_count = ? WHERE paper_id = ?').run(assetCount, String(row.paper_id));
+      database.exec('COMMIT');
+    } catch (error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
+
+    assetStillReferenced = Number((database.prepare('SELECT COUNT(*) AS count FROM assets WHERE path = ?')
+      .get(deletedAssetPath) as DatabaseQuestionRow).count ?? 0) > 0;
+    updatedQuestion = indexedQuestionFromRow(database, queryQuestionById(database, normalizedQuestionId)!);
+  } finally {
+    database.close();
+  }
+
+  try {
+    const questionsPath = path.join(outputDirectory, 'questions.json');
+    const storedQuestions = JSON.parse(await fs.readFile(questionsPath, 'utf8')) as PaperQuestion[];
+    const storedQuestion = storedQuestions.find((question) => question.id === normalizedQuestionId);
+    if (storedQuestion) {
+      storedQuestion.text = updatedQuestion.text;
+      storedQuestion.assets = updatedQuestion.assets;
+      await fs.writeFile(questionsPath, `${JSON.stringify(storedQuestions, null, 2)}\n`, 'utf8');
+    }
+    const body = renderFigureTokens(updatedQuestion.text, updatedQuestion.assets, 'assets');
+    await fs.writeFile(
+      path.join(outputDirectory, 'sources', `${slugify(updatedQuestion.id)}.tex`),
+      renderQuestionEnvironment(updatedQuestion, body, updatedQuestion.paperTitle),
+      'utf8',
+    );
+  } catch {
+    // SQLite and the persistent deletion override remain the source of truth.
+  }
+
+  const assetRoot = path.resolve(outputDirectory, 'assets');
+  const resolvedAssetPath = path.resolve(deletedAssetPath);
+  const relativeAssetPath = path.relative(assetRoot, resolvedAssetPath);
+  if (!assetStillReferenced && relativeAssetPath && !relativeAssetPath.startsWith('..') && !path.isAbsolute(relativeAssetPath)) {
+    try {
+      await shell.trashItem(resolvedAssetPath);
+    } catch {
+      // Logical deletion has succeeded. Leaving an unreferenced file behind is
+      // safer than reporting the entire operation as failed at this point.
+    }
+  }
+
+  return updatedQuestion;
+}
+
 export async function updateIndexedQuestionTopics(questionId: string, topics: string[]): Promise<IndexedPaperQuestion> {
   const normalizedQuestionId = questionId.trim();
   if (!normalizedQuestionId) throw new Error('Question id is required.');
@@ -504,7 +838,11 @@ export async function updateIndexedQuestionTopics(questionId: string, topics: st
     if (!row) throw new Error('This indexed question no longer exists.');
 
     const coursePaper = String(row.course_paper);
-    const allowedTopics = courseTopics[coursePaper] ?? [];
+    const allowedTopics = coursePaper === '1P4'
+      ? questionDatabaseTopicPresets
+        .filter((preset) => preset.paper === '1P4')
+        .map((preset) => preset.label)
+      : courseTopics[coursePaper] ?? [];
     const requestedTopic = topics[0].trim();
     const canonicalTopic = allowedTopics.find((candidate) => candidate.toLowerCase() === requestedTopic.toLowerCase());
     if (!canonicalTopic) throw new Error(`Choose a valid ${coursePaper} topic.`);
@@ -618,8 +956,8 @@ export async function exportWorksheetPdf(
   }
   await fs.mkdir(worksheetsRoot(), { recursive: true });
   const title = safeWorksheetName(titleValue);
-  const category = categoryValue.trim().replace(/\s+/g, ' ').slice(0, 64);
-  if (!category) throw new Error('Choose a topic before exporting the worksheet.');
+  if (!categoryValue.trim()) throw new Error('Choose a Part IA paper before exporting the worksheet.');
+  const category = normalizeWorksheetCategory(categoryValue);
   const fileName = await availableWorksheetFileName(title);
   await fs.writeFile(path.join(worksheetsRoot(), fileName), bytes);
   const worksheet: WorksheetRecord = {
@@ -646,7 +984,7 @@ export async function openWorksheet(id: string) {
 }
 
 export async function categorizeWorksheet(id: string, category: string): Promise<WorksheetRecord> {
-  const normalizedCategory = category.trim().replace(/\s+/g, ' ').slice(0, 64) || 'Uncategorized';
+  const normalizedCategory = normalizeWorksheetCategory(category);
   const worksheets = await readWorksheetIndex();
   const index = worksheets.findIndex((candidate) => candidate.id === id);
   if (index < 0) throw new Error('This worksheet is no longer in the Papers workspace.');
@@ -1354,6 +1692,7 @@ export async function transcribeAcademicPaper(
   const apiKey = await readOpenAIKey();
   const paper = await findPaper(paperId);
   const permittedSyllabusCodes = new Set(syllabusTopicsForPaper(paper.coursePaper).map((topic) => topic.id));
+  const permittedIndexTopics = new Set(indexTopicsForPaper(paper.coursePaper, paper.topics));
   const pdfPath = resolveArchivePath(paper.relativePath);
   const outputDirectory = path.join(archiveRoot(), 'Transcriptions', paper.id);
   const pagesDirectory = path.join(outputDirectory, 'page-renders');
@@ -1467,7 +1806,7 @@ export async function transcribeAcademicPaper(
         latex = latex.includes(marker) ? latex.split(marker).join(`[[FIGURE:${assetId}]]`) : `${latex}\n\n[[FIGURE:${assetId}]]`;
       }
       question.text = [question.text, latex].filter(Boolean).join('\n\n');
-      const permittedTopics = block.topics.filter((topic) => paper.topics.includes(topic));
+      const permittedTopics = block.topics.filter((topic) => permittedIndexTopics.has(topic));
       question.topics = [...new Set([...question.topics, ...permittedTopics])];
       const detailedCodes = block.syllabusCodes.filter((code) => permittedSyllabusCodes.has(code));
       question.syllabusCodes = [...new Set([...question.syllabusCodes, ...detailedCodes])].slice(0, 3);
@@ -1531,12 +1870,17 @@ export async function transcribeAcademicPaper(
     }
   }
   applyStoredQuestionSourceOverrides(questions);
+  applyStoredQuestionAssetOverrides(questions);
   for (const question of questions) {
     question.text = stripDuplicatedQuestionLabel(normalizeMathDelimiters(question.text), question.label);
     if (!question.topics.length) question.topics = classifyTopics(question.text, paper.topics);
     if (!question.syllabusCodes.length) question.syllabusCodes = classifySyllabusCodes(question.text, paper.coursePaper);
     if (paper.coursePaper === '1P1' && isMechanicalVibrationQuestion(question.text, question.syllabusCodes)) {
       question.topics = ['Mechanical Vibrations'];
+    }
+    if (paper.coursePaper === '1P4') {
+      const dominantTopic = dominantPartIa1P4Topic(question.text, question.syllabusCodes, question.topics);
+      if (dominantTopic && dominantTopic !== 'Mathematics') question.topics = [dominantTopic];
     }
   }
   applyStoredQuestionTopicOverrides(questions);
@@ -1762,14 +2106,19 @@ export async function exportAcademicPaperSelection(
     const topic = question.topics[0] || question.coursePaper;
     const topicDirectoryName = slugify(topic);
     const topicDirectory = path.join(sourcesRoot, topicDirectoryName);
-    const assetDirectory = path.join(topicDirectory, 'assets');
+    // Asset filenames are intentionally only descriptive within one indexed
+    // question (for example, many years have a `7-p9-figure-1.png`). Keep each
+    // question in its own namespace so batch exports cannot overwrite figures
+    // copied earlier in the same topic.
+    const questionAssetDirectoryName = slugify(question.id);
+    const assetDirectory = path.join(topicDirectory, 'assets', questionAssetDirectoryName);
     await fs.mkdir(assetDirectory, { recursive: true });
     for (const asset of question.assets) {
       await fs.copyFile(asset.path, path.join(assetDirectory, asset.fileName));
     }
     const questionFileName = `${slugify(question.id)}.tex`;
     const relativeQuestionPath = path.posix.join('sources', topicDirectoryName, questionFileName);
-    const relativeAssetPrefix = path.posix.join('sources', topicDirectoryName, 'assets');
+    const relativeAssetPrefix = path.posix.join('sources', topicDirectoryName, 'assets', questionAssetDirectoryName);
     const body = renderFigureTokens(question.text, question.assets, relativeAssetPrefix);
     await fs.writeFile(
       path.join(topicDirectory, questionFileName),

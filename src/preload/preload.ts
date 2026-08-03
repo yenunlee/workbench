@@ -39,6 +39,8 @@ contextBridge.exposeInMainWorld('workbench', {
     listQuestions: () => ipcRenderer.invoke('papers:list-questions'),
     updateQuestionTopics: (questionId: string, topics: string[]) => ipcRenderer.invoke('papers:update-question-topics', questionId, topics),
     updateQuestionSource: (questionId: string, text: string) => ipcRenderer.invoke('papers:update-question-source', questionId, text),
+    updateQuestionAsset: (questionId: string, assetId: string | null, bytes: Uint8Array, originalName: string) => ipcRenderer.invoke('papers:update-question-asset', questionId, assetId, bytes, originalName),
+    deleteQuestionAsset: (questionId: string, assetId: string) => ipcRenderer.invoke('papers:delete-question-asset', questionId, assetId),
     readPdf: (relativePath: string) => ipcRenderer.invoke('papers:read-pdf', relativePath),
     open: (relativePath: string) => ipcRenderer.invoke('papers:open', relativePath),
     revealArchive: () => ipcRenderer.invoke('papers:reveal-archive'),

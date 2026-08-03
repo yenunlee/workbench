@@ -50,14 +50,26 @@ import { CodexSidebarToggleIcon } from './icons/CodexSidebarToggleIcon';
 type Thread = { id: number; title: string; age: string };
 type AppMode = 'agent' | 'studio' | 'papers';
 
+const papersSectionMemoryKey = 'workbench.papers.section.v1';
+const papersSections: PapersSection[] = ['syllabus', 'library', 'practice', 'database', 'worksheets'];
+
+function readPapersSection(): PapersSection {
+  try {
+    const saved = window.localStorage.getItem(papersSectionMemoryKey) as PapersSection | null;
+    return saved && papersSections.includes(saved) ? saved : 'library';
+  } catch {
+    return 'library';
+  }
+}
+
 const initialThreads: Thread[] = [
   { id: 1, title: 'Plan the desktop architecture', age: 'Now' },
   { id: 2, title: 'Inspect the application shell', age: '1d' },
   { id: 3, title: 'Build a local document pipeline', age: '2d' },
 ];
 
-const IconButton = ({ label, children, onClick }: { label: string; children: ReactNode; onClick?: () => void }) => (
-  <button className="icon-button" type="button" aria-label={label} title={label} onClick={onClick}>
+const IconButton = ({ label, children, onClick, disabled = false }: { label: string; children: ReactNode; onClick?: () => void; disabled?: boolean }) => (
+  <button className="icon-button" type="button" aria-label={label} title={label} onClick={onClick} disabled={disabled}>
     {children}
   </button>
 );
@@ -66,7 +78,7 @@ function WorkbenchApp() {
   const latex = useLatexWorkspace();
   const [mode, setMode] = useState<AppMode>('studio');
   const [studioView, setStudioView] = useState<'projects' | 'editor'>('editor');
-  const [papersSection, setPapersSection] = useState<PapersSection>('library');
+  const [papersSection, setPapersSection] = useState<PapersSection>(readPapersSection);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
@@ -84,6 +96,14 @@ function WorkbenchApp() {
   const resizeState = useRef<{ startX: number; startWidth: number } | null>(null);
   const modeMenuRef = useRef<HTMLDivElement>(null);
   const projectMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(papersSectionMemoryKey, papersSection);
+    } catch {
+      // The current section still remains in React state for this session.
+    }
+  }, [papersSection]);
 
   const newThread = () => {
     setActiveThread(null);
@@ -290,12 +310,12 @@ function WorkbenchApp() {
                 </button>
               </nav>
               <div className="studio-project-heading" ref={projectMenuRef}>
-                <button type="button" className="studio-project-name" onClick={() => setProjectMenuOpen((open) => !open)} title="Switch project">
-                  <span>{latex.project?.name ?? 'Project'}</span><ChevronDown size={13} />
+                <button type="button" className="studio-project-name" disabled={!latex.project} onClick={() => setProjectMenuOpen((open) => !open)} title={latex.project ? 'Switch project' : 'No project selected'}>
+                  <span>{latex.project?.name ?? 'No project'}</span>{latex.project && <ChevronDown size={13} />}
                 </button>
                 <div className="studio-project-actions">
-                  <IconButton label="New file" onClick={() => void latex.createEntry('file')}><FilePlus2 size={14} /></IconButton>
-                  <IconButton label="New folder" onClick={() => void latex.createEntry('directory')}><FolderPlus size={14} /></IconButton>
+                  <IconButton label="New file" disabled={!latex.project} onClick={() => void latex.createEntry('file')}><FilePlus2 size={14} /></IconButton>
+                  <IconButton label="New folder" disabled={!latex.project} onClick={() => void latex.createEntry('directory')}><FolderPlus size={14} /></IconButton>
                 </div>
                 {projectMenuOpen && (
                   <div className="project-switcher-menu">
@@ -342,7 +362,7 @@ function WorkbenchApp() {
                 <span className="avatar">Y</span><span className="profile-copy"><strong>Personal</strong><small>Local workspace</small></span><Settings size={15} />
               </button>
             ) : mode === 'studio' ? (
-              <button className="profile-row engine-profile" type="button" onClick={() => void latex.revealProject()}>
+              <button className="profile-row engine-profile" type="button" disabled={!latex.project} onClick={() => void latex.revealProject()}>
                 <span className={`engine-dot ${latex.project?.engine.latexmk ? 'engine-dot--ready' : ''}`} />
                 <span className="profile-copy"><strong>Local typesetter</strong><small>{latex.project?.engine.label ?? 'Detecting TeX…'}</small></span><Settings size={15} />
               </button>
@@ -396,7 +416,7 @@ function WorkbenchApp() {
           </>
         ) : mode === 'studio' ? (
           <>
-            {studioView === 'projects' ? (
+            {studioView === 'projects' || !latex.project ? (
               <LatexProjectLibrary
                 sidebarToggle={!sidebarOpen ? sidebarToggle : undefined}
                 onNewProject={openNewProject}
@@ -411,12 +431,12 @@ function WorkbenchApp() {
               ? <PartIaSyllabus sidebarToggle={!sidebarOpen ? sidebarToggle : undefined} />
               : papersSection === 'worksheets'
                 ? <WorksheetsWorkspace sidebarToggle={!sidebarOpen ? sidebarToggle : undefined} onEditSource={editWorksheetSource} />
-                : <PapersWorkspace sidebarToggle={!sidebarOpen ? sidebarToggle : undefined} section={papersSection} onOpenStudio={() => { setMode('studio'); setStudioView('editor'); }} />}
+                : <PapersWorkspace key={papersSection} sidebarToggle={!sidebarOpen ? sidebarToggle : undefined} section={papersSection} onOpenStudio={() => { setMode('studio'); setStudioView('editor'); }} />}
           </>
         )}
 
         <footer className="status-bar">
-          {mode === 'agent' ? <button type="button"><GitBranch size={13} /><span>main</span></button> : mode === 'studio' ? <button type="button" onClick={() => void latex.revealProject()}><FolderOpen size={13} /><span>{latex.project?.root ?? 'Loading project'}</span></button> : papersSection === 'worksheets' ? <button type="button" onClick={() => void window.workbench.papers.revealWorksheets()}><FolderOpen size={13} /><span>Worksheets</span></button> : <button type="button" onClick={() => void window.workbench.papers.revealArchive()}><FolderOpen size={13} /><span>Part IA archive</span></button>}
+          {mode === 'agent' ? <button type="button"><GitBranch size={13} /><span>main</span></button> : mode === 'studio' ? <button type="button" disabled={!latex.project} onClick={() => void latex.revealProject()}><FolderOpen size={13} /><span>{latex.project?.root ?? 'No project selected'}</span></button> : papersSection === 'worksheets' ? <button type="button" onClick={() => void window.workbench.papers.revealWorksheets()}><FolderOpen size={13} /><span>Worksheets</span></button> : <button type="button" onClick={() => void window.workbench.papers.revealArchive()}><FolderOpen size={13} /><span>Part IA archive</span></button>}
           <span className="status-spacer" />
           {mode === 'studio' && <span>{latex.compileResult?.success ? 'PDF ready' : 'Local compile'} · </span>}
           <span>Workbench {window.workbench?.version ?? '0.2.0'}</span>

@@ -8,7 +8,7 @@ import {
   Tags,
   Trash2,
 } from 'lucide-react';
-import { type KeyboardEvent, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { WorksheetRecord } from '../../shared/latex-types';
 import { PaperThumbnail } from './PaperThumbnail';
 
@@ -20,6 +20,8 @@ function formatFileSize(bytes: number) {
 function formatDate(timestamp: number) {
   return new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).format(timestamp);
 }
+
+const worksheetCategories = ['1P1', '1P2', '1P3', '1P4', 'General'] as const;
 
 export function WorksheetsWorkspace({ sidebarToggle, onEditSource }: { sidebarToggle?: React.ReactNode; onEditSource: (worksheet: WorksheetRecord) => Promise<void> }) {
   const [worksheets, setWorksheets] = useState<WorksheetRecord[]>([]);
@@ -43,10 +45,6 @@ export function WorksheetsWorkspace({ sidebarToggle, onEditSource }: { sidebarTo
 
   useEffect(() => { void refresh(); }, []);
 
-  const categories = useMemo(
-    () => [...new Set(worksheets.map((worksheet) => worksheet.category))].sort(),
-    [worksheets],
-  );
   const filtered = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
     return worksheets.filter((worksheet) => {
@@ -55,9 +53,10 @@ export function WorksheetsWorkspace({ sidebarToggle, onEditSource }: { sidebarTo
     });
   }, [category, query, worksheets]);
   const groups = useMemo(() => {
-    const grouped = new Map<string, WorksheetRecord[]>();
-    for (const worksheet of filtered) grouped.set(worksheet.category, [...(grouped.get(worksheet.category) ?? []), worksheet]);
-    return [...grouped].map(([topic, items]) => ({ topic, worksheets: items }));
+    return worksheetCategories.flatMap((paper) => {
+      const items = filtered.filter((worksheet) => worksheet.category === paper);
+      return items.length ? [{ paper, worksheets: items }] : [];
+    });
   }, [filtered]);
 
   const saveCategory = async (worksheet: WorksheetRecord, nextCategory: string) => {
@@ -103,16 +102,6 @@ export function WorksheetsWorkspace({ sidebarToggle, onEditSource }: { sidebarTo
     }
   };
 
-  const handleCategoryKeyDown = (event: KeyboardEvent<HTMLInputElement>, worksheet: WorksheetRecord) => {
-    if (event.key === 'Enter') {
-      event.currentTarget.blur();
-    }
-    if (event.key === 'Escape') {
-      event.currentTarget.value = worksheet.category;
-      event.currentTarget.blur();
-    }
-  };
-
   return (
     <section className="papers-workspace worksheets-workspace">
       <header className="papers-titlebar drag-region">{sidebarToggle}<span>Papers · Worksheets</span></header>
@@ -132,9 +121,9 @@ export function WorksheetsWorkspace({ sidebarToggle, onEditSource }: { sidebarTo
           <label className="papers-search"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search worksheets" /></label>
           <label className="worksheets-category-filter">
             <Tags size={14} />
-            <select value={category} onChange={(event) => setCategory(event.target.value)} aria-label="Filter by topic">
-              <option value="all">All topics</option>
-              {categories.map((value) => <option value={value} key={value}>{value}</option>)}
+            <select value={category} onChange={(event) => setCategory(event.target.value)} aria-label="Filter by Part IA paper">
+              <option value="all">All papers</option>
+              {worksheetCategories.map((value) => <option value={value} key={value}>{value}</option>)}
             </select>
           </label>
           <span className="papers-control-count">{filtered.length} results</span>
@@ -144,8 +133,8 @@ export function WorksheetsWorkspace({ sidebarToggle, onEditSource }: { sidebarTo
 
         <div className="papers-results worksheets-paper-results">
           {groups.map((group) => (
-            <section className="paper-group" key={group.topic}>
-              <div className="paper-group-heading"><h2>{group.topic}</h2><span>{group.worksheets.length} {group.worksheets.length === 1 ? 'worksheet' : 'worksheets'}</span></div>
+            <section className="paper-group" key={group.paper}>
+              <div className="paper-group-heading"><h2>{group.paper}</h2><span>{group.worksheets.length} {group.worksheets.length === 1 ? 'worksheet' : 'worksheets'}</span></div>
               <div className="paper-card-strip">
                 {group.worksheets.map((worksheet) => (
                   <article className="paper-card worksheet-paper-card" key={worksheet.id}>
@@ -164,7 +153,9 @@ export function WorksheetsWorkspace({ sidebarToggle, onEditSource }: { sidebarTo
                     </div>
                     <label className="worksheet-category-editor">
                       <Tags size={12} />
-                      <input key={`${worksheet.id}-${worksheet.category}`} defaultValue={worksheet.category} maxLength={64} aria-label={`Topic for ${worksheet.title}`} onBlur={(event) => void saveCategory(worksheet, event.currentTarget.value)} onKeyDown={(event) => handleCategoryKeyDown(event, worksheet)} />
+                      <select value={worksheet.category} aria-label={`Part IA paper for ${worksheet.title}`} disabled={busyId === worksheet.id} onChange={(event) => void saveCategory(worksheet, event.currentTarget.value)}>
+                        {worksheetCategories.map((value) => <option value={value} key={value}>{value}</option>)}
+                      </select>
                       {busyId === worksheet.id ? <LoaderCircle className="is-spinning" size={12} /> : savedId === worksheet.id ? <Check size={12} /> : null}
                     </label>
                   </article>
@@ -178,7 +169,7 @@ export function WorksheetsWorkspace({ sidebarToggle, onEditSource }: { sidebarTo
           <div className="papers-empty">
             <FileText size={24} />
             <strong>{worksheets.length ? 'No matching worksheets' : 'No worksheets yet'}</strong>
-            <span>{worksheets.length ? 'Try clearing the search or topic filter.' : 'Export a compiled PDF from Studio to add it here.'}</span>
+            <span>{worksheets.length ? 'Try clearing the search or paper filter.' : 'Export a compiled PDF from Studio to add it here.'}</span>
           </div>
         )}
       </main>

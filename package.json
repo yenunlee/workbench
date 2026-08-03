@@ -8,6 +8,7 @@
   "scripts": {
     "start": "electron-forge start",
     "dev": "electron-forge start",
+    "recategorize:math": "electron scripts/recategorize-1p4-math.mjs",
     "typecheck": "tsc --noEmit",
     "package": "electron-forge package",
     "make": "electron-forge make"

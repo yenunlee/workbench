@@ -1,5 +1,6 @@
 import {
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -16,6 +17,7 @@ import { GlobalWorkerOptions, getDocument, type PDFDocumentProxy } from 'pdfjs-d
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
 import type { ForwardSyncResult, InverseSyncResult } from '../../shared/latex-types';
+import type { PartIAPaperCode } from '../../shared/part-ia-syllabus';
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -23,6 +25,18 @@ const MIN_ZOOM = 35;
 const MAX_ZOOM = 400;
 
 const clampZoom = (value: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
+
+const worksheetTopicGroupDetails: Record<PartIAPaperCode, string> = {
+  '1P1': 'Mechanics and thermofluids',
+  '1P2': 'Structures and materials',
+  '1P3': 'Circuits and electromagnetics',
+  '1P4': 'Mathematics and computing',
+};
+
+const worksheetPaperGroups = (['1P1', '1P2', '1P3', '1P4'] as PartIAPaperCode[]).map((paper) => ({
+  paper,
+  description: worksheetTopicGroupDetails[paper],
+}));
 
 type PdfPageSize = { width: number; height: number; scale: number };
 
@@ -126,6 +140,7 @@ export function PdfPreview({
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef(new Map<number, HTMLDivElement>());
+  const exportTopicPickerRef = useRef<HTMLDivElement>(null);
   const zoomAnchorRef = useRef<{
     pageNumber: number;
     pageX: number;
@@ -143,11 +158,30 @@ export function PdfPreview({
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [exportTitle, setExportTitle] = useState(title);
   const [exportTopic, setExportTopic] = useState('');
+  const [exportTopicMenuOpen, setExportTopicMenuOpen] = useState(false);
   const actionTimerRef = useRef<number | null>(null);
 
   useEffect(() => () => {
     if (actionTimerRef.current) window.clearTimeout(actionTimerRef.current);
   }, []);
+
+  useEffect(() => {
+    if (!exportTopicMenuOpen) return;
+    const closeOnOutsideClick = (event: globalThis.MouseEvent) => {
+      if (!exportTopicPickerRef.current?.contains(event.target as Node)) setExportTopicMenuOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setExportTopicMenuOpen(false);
+    };
+    window.addEventListener('mousedown', closeOnOutsideClick);
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      window.removeEventListener('mousedown', closeOnOutsideClick);
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [exportTopicMenuOpen]);
+
+  const selectedPaperGroup = worksheetPaperGroups.find((group) => group.paper === exportTopic);
 
   const finishAction = (nextAction: 'downloaded' | 'exported') => {
     setAction(nextAction);
@@ -360,7 +394,7 @@ export function PdfPreview({
             {action === 'downloading' ? <LoaderCircle className="is-spinning" size={13} /> : action === 'downloaded' ? <Check size={13} /> : <Download size={13} />}
             <span>{action === 'downloaded' ? 'Downloaded' : 'Download'}</span>
           </button>
-          <button className="pdf-export-button" type="button" onClick={() => { setExportTitle(title); setExportTopic(''); setActionError(null); setExportDialogOpen(true); }} disabled={!data || action === 'downloading' || action === 'exporting'} title="Export this PDF to Papers › Worksheets">
+          <button className="pdf-export-button" type="button" onClick={() => { setExportTitle(title); setExportTopic(''); setExportTopicMenuOpen(false); setActionError(null); setExportDialogOpen(true); }} disabled={!data || action === 'downloading' || action === 'exporting'} title="Export this PDF to Papers › Worksheets">
             {action === 'exported' ? <Check size={13} /> : <FolderInput size={13} />}
             <span>{action === 'exported' ? 'Exported' : 'Export'}</span>
           </button>
@@ -408,18 +442,34 @@ export function PdfPreview({
       </div>
 
       {exportDialogOpen && (
-        <div className="dialog-backdrop worksheet-export-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && action !== 'exporting') setExportDialogOpen(false); }}>
+        <div className="dialog-backdrop worksheet-export-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && action !== 'exporting') { setExportTopicMenuOpen(false); setExportDialogOpen(false); } }}>
           <form className="papers-export-dialog worksheet-export-dialog" onSubmit={(event) => { event.preventDefault(); void exportToPapers(); }}>
             <header>
               <div><span>EXPORT WORKSHEET</span><h2>Describe this worksheet</h2><p>Choose how it will appear in Papers.</p></div>
-              <button type="button" aria-label="Close export dialog" disabled={action === 'exporting'} onClick={() => setExportDialogOpen(false)}><X size={15} /></button>
+              <button type="button" aria-label="Close export dialog" disabled={action === 'exporting'} onClick={() => { setExportTopicMenuOpen(false); setExportDialogOpen(false); }}><X size={15} /></button>
             </header>
             <div className="worksheet-export-fields">
               <label><span>Title</span><input autoFocus value={exportTitle} onChange={(event) => setExportTitle(event.target.value)} maxLength={100} placeholder="Worksheet title" /></label>
-              <label><span>Topic</span><div className="worksheet-export-select"><Tags size={14} /><select value={exportTopic} onChange={(event) => setExportTopic(event.target.value)} required><option value="" disabled>Select a topic</option><option>Mechanics</option><option>Vibrations</option><option>Thermodynamics</option><option>Fluid mechanics</option><option>Structures</option><option>Materials</option><option>Circuits</option><option>Electronics</option><option>Electromagnetism</option><option>Mathematics</option><option>Computing</option><option>General</option></select></div></label>
+              <label><span>Part IA paper</span><div className={`worksheet-topic-picker ${exportTopicMenuOpen ? 'is-open' : ''}`} ref={exportTopicPickerRef}>
+                <button type="button" aria-haspopup="listbox" aria-expanded={exportTopicMenuOpen} onClick={() => setExportTopicMenuOpen((open) => !open)}>
+                  <Tags size={14} />
+                  <span><strong>{exportTopic || 'Select a Part IA paper'}</strong><small>{selectedPaperGroup?.description ?? 'Use the main 1P1–1P4 category'}</small></span>
+                  <ChevronDown size={14} />
+                </button>
+                {exportTopicMenuOpen && <div className="worksheet-topic-menu" role="listbox" aria-label="Part IA worksheet paper categories">
+                  <header><strong>Part IA paper</strong><span>Choose one main category</span></header>
+                  {worksheetPaperGroups.map((group) => <section className="worksheet-topic-group" key={group.paper}>
+                    <div className="worksheet-topic-group-heading"><span>{group.paper}</span><div><strong>{group.description}</strong><small>Main category</small></div></div>
+                    <div className="worksheet-topic-options">
+                      <button className={exportTopic === group.paper ? 'is-selected' : ''} type="button" role="option" aria-selected={exportTopic === group.paper} onClick={() => { setExportTopic(group.paper); setExportTopicMenuOpen(false); }}><span>Classify as {group.paper}</span>{exportTopic === group.paper && <Check size={13} />}</button>
+                    </div>
+                  </section>)}
+                  <section className="worksheet-topic-general"><button className={exportTopic === 'General' ? 'is-selected' : ''} type="button" role="option" aria-selected={exportTopic === 'General'} onClick={() => { setExportTopic('General'); setExportTopicMenuOpen(false); }}><span><strong>General</strong><small>Not tied to a single Part IA paper</small></span>{exportTopic === 'General' && <Check size={13} />}</button></section>
+                </div>}
+              </div></label>
             </div>
             {actionError && <div className="new-project-error">{actionError}</div>}
-            <footer><button className="secondary-action" type="button" disabled={action === 'exporting'} onClick={() => setExportDialogOpen(false)}>Cancel</button><button className="primary-action" type="submit" disabled={!exportTitle.trim() || !exportTopic || action === 'exporting'}>{action === 'exporting' ? <><LoaderCircle className="is-spinning" size={13} />Exporting…</> : 'Export worksheet'}</button></footer>
+            <footer><button className="secondary-action" type="button" disabled={action === 'exporting'} onClick={() => { setExportTopicMenuOpen(false); setExportDialogOpen(false); }}>Cancel</button><button className="primary-action" type="submit" disabled={!exportTitle.trim() || !exportTopic || action === 'exporting'}>{action === 'exporting' ? <><LoaderCircle className="is-spinning" size={13} />Exporting…</> : 'Export worksheet'}</button></footer>
           </form>
         </div>
       )}

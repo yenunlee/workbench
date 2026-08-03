@@ -31,13 +31,13 @@ declare global {
         openExternal: (url: string) => Promise<void>;
       };
       latex: {
-        initialize: () => Promise<LatexProject>;
+        initialize: () => Promise<LatexProject | null>;
         listProjects: () => Promise<LatexProjectSummary[]>;
         readProjectPdf: (root: string, entryFile: string) => Promise<Uint8Array>;
         openProject: () => Promise<LatexProject | null>;
         createProject: (name: string) => Promise<LatexProject>;
         updateProjectInfo: (root: string, update: LatexProjectInfoUpdate) => Promise<LatexProjectSummary>;
-        deleteProject: (root: string) => Promise<LatexProject>;
+        deleteProject: (root: string) => Promise<LatexProject | null>;
         switchProject: (root: string) => Promise<LatexProject>;
         refreshProject: () => Promise<LatexProject>;
         readFile: (relativePath: string) => Promise<string>;
@@ -68,6 +68,8 @@ declare global {
         listQuestions: () => Promise<IndexedPaperQuestion[]>;
         updateQuestionTopics: (questionId: string, topics: string[]) => Promise<IndexedPaperQuestion>;
         updateQuestionSource: (questionId: string, text: string) => Promise<IndexedPaperQuestion>;
+        updateQuestionAsset: (questionId: string, assetId: string | null, bytes: Uint8Array, originalName: string) => Promise<IndexedPaperQuestion>;
+        deleteQuestionAsset: (questionId: string, assetId: string) => Promise<IndexedPaperQuestion>;
         readPdf: (relativePath: string) => Promise<Uint8Array>;
         open: (relativePath: string) => Promise<void>;
         revealArchive: () => Promise<void>;

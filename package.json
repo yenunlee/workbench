@@ -1,0 +1,42 @@
+{
+  "name": "codex-desktop-study",
+  "productName": "Workbench",
+  "version": "0.4.0",
+  "description": "A local-first desktop workspace inspired by the Codex interaction model.",
+  "private": true,
+  "main": ".vite/build/main.js",
+  "scripts": {
+    "start": "electron-forge start",
+    "dev": "electron-forge start",
+    "typecheck": "tsc --noEmit",
+    "package": "electron-forge package",
+    "make": "electron-forge make"
+  },
+  "dependencies": {
+    "@monaco-editor/react": "4.7.0",
+    "katex": "^0.16.45",
+    "lucide-react": "^0.525.0",
+    "monaco-editor": "0.56.0",
+    "pdfjs-dist": "6.2.108",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3",
+    "sharp": "^0.35.3"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "^7.11.2",
+    "@electron-forge/maker-zip": "^7.11.2",
+    "@electron-forge/plugin-vite": "^7.11.2",
+    "@types/node": "^24.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.0.1",
+    "electron": "42.3.0",
+    "typescript": "^5.9.3",
+    "vite": "8.1.5"
+  },
+  "overrides": {
+    "dompurify": "3.4.12",
+    "tar": "7.5.22",
+    "tmp": "0.2.7"
+  }
+}
